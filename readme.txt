@@ -4,7 +4,7 @@ Tags: age verification, age estimation, age gate, woocommerce, content gating
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.6.1
+Stable tag: 1.7.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -49,6 +49,7 @@ The plugin's core purpose is to verify a visitor's age through the AgeWallet™ 
 * Endpoints contacted: `https://app.agewallet.io/user/authorize`, `https://app.agewallet.io/user/token`, and `https://app.agewallet.io/user/userinfo`.
 * Data sent: your site's AgeWallet Client ID, a one-time authorization code, OIDC PKCE / state / nonce values, and an optional opaque metadata string that you configure (the plugin attaches no personal data of its own). The service returns only the pass / fail age-verification result.
 * When: each time a visitor begins age verification on your site.
+* Background renewal (on by default, Credentials page): when a visitor's verification runs out while their browser is still open, your site's server sends AgeWallet's token endpoint the refresh token it received for that verification, the visitor's IP address (AgeWallet applies the rules for that location), and your Client ID and Client Secret. The service returns whether the verification is renewed and until when.
 * This service is provided by AgeWallet LLC, which publishes separate Terms and Privacy policies for the two parties involved in a verification:
     * Your visitors — the end users being verified: End-User Privacy Policy (https://agewallet.com/end-user-privacy-policy/) and End-User Terms & Conditions (https://agewallet.com/end-user-terms-conditions/).
     * You — the site owner, an AgeWallet "Client": Client Privacy Policy (https://agewallet.com/privacy-policy/) and Client Terms of Service (https://agewallet.com/terms-conditions/).
@@ -97,11 +98,11 @@ Upload your logo, customize the headline and body copy via the WYSIWYG editor, a
 
 = Does the plugin store any personal data about my visitors? =
 
-The plugin stores a signed HMAC verification cookie on the visitor's browser indicating that they passed age verification. No personal identifying information is stored on your WordPress site — verification is handled by the AgeWallet service, and only the pass/fail outcome reaches your site. See AgeWallet's End-User Privacy Policy (https://agewallet.com/end-user-privacy-policy/) for full details.
+The plugin stores a signed HMAC verification cookie on the visitor's browser indicating that they passed age verification, until the time AgeWallet gives for that verification. With Background renewal on it also sets two cookies that end when the browser closes: `agewallet_renewal` (a random reference, not readable by scripts) and `agewallet_renewable` (`1`), and keeps the refresh token AgeWallet issued for that verification in its own database table for up to 30 days. When a renewal is tried, the visitor's IP address is sent to AgeWallet. No personal identifying information is stored on your WordPress site — verification is handled by the AgeWallet service, and only the pass/fail outcome reaches your site. See AgeWallet's End-User Privacy Policy (https://agewallet.com/end-user-privacy-policy/) for full details.
 
 = What happens to my data if I uninstall the plugin? =
 
-Deleting the plugin from the Plugins screen runs `uninstall.php`, which removes all `agewallet_*` options, transients, scheduled cron events, and the strict-mode HTML cache directory. Verification cookies on visitor browsers expire on their own.
+Deleting the plugin from the Plugins screen runs `uninstall.php`, which removes all `agewallet_*` options, transients, scheduled cron events, the renewal table, and the strict-mode HTML cache directory. Verification cookies on visitor browsers expire on their own.
 
 == Other Notes ==
 
@@ -109,7 +110,8 @@ Deleting the plugin from the Plugins screen runs `uninstall.php`, which removes 
 
 * Legal compliance: leverages the AgeWallet™ service, designed to comply with modern age-verification laws in major jurisdictions.
 * Secure verification flow: OIDC Authorization Code Flow with PKCE.
-* Cryptographic cookie integrity: HMAC-signed verification cookies, mathematically verified server-side.
+* Cryptographic cookie integrity: HMAC-signed verification cookies, mathematically verified server-side, valid until the time AgeWallet gives for the visitor's location.
+* Background renewal: while the visitor's browser stays open, a verification that runs out is renewed with AgeWallet without sending the visitor through verification again, where the rules for their location allow it.
 * Two protection modes:
     * Standard (Overlay): a lightweight, SEO-friendly overlay that hides content via CSS and JavaScript.
     * High Security (Strict): prevents protected content from loading until verification is complete. Uses a cookieless skeleton page compatible with "Cache Everything" CDN rules.
@@ -145,6 +147,13 @@ Deleting the plugin from the Plugins screen runs `uninstall.php`, which removes 
 This plugin is licensed under the GNU General Public License v2.0 or later. A copy of the license is included in `LICENSE.txt` and is available at https://www.gnu.org/licenses/gpl-2.0.html.
 
 == Changelog ==
+
+= 1.7.0 =
+* Feature: Background renewal. When a visitor's verification runs out while their browser is still open, the plugin asks AgeWallet to renew it, without sending the visitor through verification again. AgeWallet applies the rules for the visitor's location each time and can refuse; the visitor then verifies as usual. Closing the browser ends renewal. On by default; a setting on the Credentials page turns it off.
+* Change: A verification lasts until the time AgeWallet gives for it (24 hours unless the rules for the visitor's location set a shorter time), instead of a fixed 24 hours. The gate, the shortcode and masked product cards now treat an expired verification as not verified on cached pages too.
+* Feature: A visitor in a location the business's rules make unavailable sees "This site isn't available in your location." instead of a verification error.
+* Fix: On the cart and checkout pages, a verification cookie that fails the check is now removed on classic themes too.
+* Dev: New hooks `agewallet_visitor_ip`, `agewallet_renewal_enabled`, `agewallet_renewal_request_args`, `agewallet_forbidden_page_args`, `agewallet_renewal_success`, `agewallet_renewal_failed` and `agewallet_refresh_token_issued`, and the function `agewallet_renew()`. `agewallet_verification_success` no longer passes the refresh token. `agewallet_cookie_payload` can shorten the cookie's `exp` but not move it past the time AgeWallet gives.
 
 = 1.6.1 =
 * Fix: On the Checkout block, only the Place order button is hidden until the shopper verifies. The order summary WooCommerce shows above the button on phones and narrow screens, and any notice beside the button, are no longer hidden with it.
@@ -250,6 +259,9 @@ This plugin is licensed under the GNU General Public License v2.0 or later. A co
 * Security: Hardened client-side script by adding click handlers dynamically instead of using inline attributes.
 
 == Upgrade Notice ==
+
+= 1.7.0 =
+Background renewal (on by default): a visitor's verification that runs out while their browser is open is renewed with AgeWallet without verifying again. Verifications last as long as AgeWallet gives for the visitor's location. Clear your page cache once after updating.
 
 = 1.6.1 =
 Security fix: the Store API refusal of unverified orders now matches the checkout route in any letter case. New settings turn the cart page's message off and place the checkout's message above or below the form. The order summary above Place order on phones is no longer hidden.

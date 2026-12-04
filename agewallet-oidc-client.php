@@ -2,7 +2,7 @@
 /**
  * Plugin Name: AgeWallet OIDC Client
  * Description: Secure AgeWallet OIDC flow for WordPress using transients and client-side gating for cache compatibility.
- * Version:     1.6.1
+ * Version:     1.7.0
  * Author:      AgeWallet LLC
  * Author URI:  https://agewallet.com
  * Text Domain: agewallet-oidc-client
@@ -31,7 +31,7 @@ add_action( 'before_woocommerce_init', function () {
 } );
 
 // Define essential plugin constants.
-define( 'AGEWALLET_VERSION', '1.6.1' );
+define( 'AGEWALLET_VERSION', '1.7.0' );
 define( 'AGEWALLET_PLUGIN_FILE', __FILE__ );
 define( 'AGEWALLET_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'AGEWALLET_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -105,6 +105,9 @@ final class AgeWalletOIDCClientPro {
 	const WC_NOTICE_POSITION_ABOVE = 'above';
 	const WC_NOTICE_POSITION_BELOW = 'below';
 	const WC_NOTICE_POSITION_BOTH  = 'both';
+
+	// Background renewal (1 by default, 0 off)
+	const OPT_RENEWAL_ENABLED = 'agewallet_renewal_enabled';
 
 	// Metadata length cap (matches server-side acceptance limit)
 	const METADATA_MAX_BYTES = 4096;
@@ -197,6 +200,7 @@ final class AgeWalletOIDCClientPro {
 		$includes_path    = AGEWALLET_PLUGIN_DIR . 'includes/';
 		$files_to_include = array(
 			'class-agewallet-helpers.php',
+			'class-agewallet-renewal.php',
 			'class-agewallet-metadata-builder.php',
 			'class-agewallet-admin.php',
 			'class-agewallet-oidc-handler.php',
@@ -285,6 +289,13 @@ final class AgeWalletOIDCClientPro {
 			$this->log_debug( 'AgeWallet_Helpers instantiated.' );
 		} else {
 			$this->log_missing_class( 'AgeWallet_Helpers' );
+		}
+
+		// Instantiate the renewal class (its table, REST route and daily clean-up).
+		if ( class_exists( 'AgeWallet_Renewal' ) ) {
+			AgeWallet_Renewal::instance();
+		} else {
+			$this->log_missing_class( 'AgeWallet_Renewal' );
 		}
 
 		// Instantiate Admin class (registers admin hooks). Check is_admin() first.
@@ -406,8 +417,9 @@ final class AgeWalletOIDCClientPro {
 		agewallet_debug_log( '[AgeWallet Plugin] Static deactivate_plugin hook fired.' );
 		// --- END DEBUG LOGGING ---
 
-		// Clear scheduled cron event
+		// Clear scheduled cron events
 		wp_clear_scheduled_hook( 'agewallet_scheduled_purge_event' );
+		wp_clear_scheduled_hook( 'agewallet_renewal_cleanup' );
 
 		flush_rewrite_rules(); // Remove/Save rules
 		// --- DEBUG LOGGING ---

@@ -159,6 +159,7 @@ if ( ! class_exists( 'AgeWallet_WooCommerce' ) ) {
 			add_filter( 'rest_request_before_callbacks', array( $this, 'flag_store_api_checkout' ), 10, 3 );
 			add_action( 'woocommerce_after_checkout_validation', array( $this, 'refuse_classic_checkout' ), 10, 2 );
 			add_action( 'woocommerce_check_cart_items', array( $this, 'block_unverified_checkout' ) );
+			add_action( 'template_redirect', array( $this, 'resolve_verification_early' ), 2 );
 			add_action( 'woocommerce_before_order_object_save', array( $this, 'guard_unverified_order' ), 5 );
 			add_action( 'woocommerce_before_order_item_object_save', array( $this, 'guard_unverified_order_item' ), 5 );
 
@@ -217,14 +218,17 @@ if ( ! class_exists( 'AgeWallet_WooCommerce' ) ) {
 
 		/**
 		 * True if the visitor counts as age-verified (AgeWallet_Helpers::visitor_is_verified()): a
-		 * valid (HMAC + unexpired) verification cookie, or what the agewallet_visitor_is_verified
-		 * filter returns. A cookie that fails the check is expired in the browser by this response
-		 * (AgeWallet_Helpers::clear_verified_cookie()), once per request.
+		 * valid (HMAC + unexpired) verification cookie, a background renewal, or what the
+		 * agewallet_visitor_is_verified filter returns. A cookie that still fails the check is
+		 * expired in the browser by this response (AgeWallet_Helpers::clear_verified_cookie()), once
+		 * per request. On the cart and checkout pages this first runs on template_redirect
+		 * (resolve_verification_early()), before any output.
 		 */
 		public static function visitor_is_verified() {
 			if ( ! class_exists( 'AgeWallet_Helpers' ) ) {
 				return false;
 			}
+			$verified = AgeWallet_Helpers::instance()->visitor_is_verified();
 			static $cookie_checked = false;
 			if ( ! $cookie_checked ) {
 				$cookie_checked = true;
@@ -232,7 +236,23 @@ if ( ! class_exists( 'AgeWallet_WooCommerce' ) ) {
 					AgeWallet_Helpers::instance()->clear_verified_cookie();
 				}
 			}
-			return AgeWallet_Helpers::instance()->visitor_is_verified();
+			return $verified;
+		}
+
+		/**
+		 * template_redirect: on the cart and checkout pages, decides the visitor's verification
+		 * (renewal, clearing a cookie that fails the check) before the theme sends any output.
+		 *
+		 * @since 1.7.0
+		 * @return void
+		 */
+		public function resolve_verification_early() {
+			if ( ( function_exists( 'is_cart' ) && is_cart() ) || ( function_exists( 'is_checkout' ) && is_checkout() ) || self::is_checkout_request() ) {
+				if ( class_exists( 'AgeWallet_Helpers' ) ) {
+					AgeWallet_Helpers::instance()->allow_inline_renewal();
+				}
+				self::visitor_is_verified();
+			}
 		}
 
 		/**
@@ -437,11 +457,23 @@ if ( ! class_exists( 'AgeWallet_WooCommerce' ) ) {
 		 * @return string JavaScript.
 		 */
 		private static function reveal_script() {
-			$cookie = class_exists( 'AgeWallet_Gating_Manager' ) ? AgeWallet_Gating_Manager::VERIFIED_COOKIE_NAME : 'agewallet_verified';
-			return '(function(){var m=document.cookie.match(new RegExp("(?:^|; )"+' . wp_json_encode( $cookie ) . '+"=([^;]+)"));'
-				. 'if(!m||!/^[a-zA-Z0-9+\/=]+\.[a-f0-9]{64}$/.test(decodeURIComponent(m[1]))){return;}'
-				. 'var a=document.querySelectorAll(".agewallet-card-content"),i;for(i=0;i<a.length;i++){a[i].style.display="";}'
-				. 'var n=document.querySelectorAll(".agewallet-card-mask");for(i=0;i<n.length;i++){n[i].style.display="none";}})();';
+			$cookie    = class_exists( 'AgeWallet_Gating_Manager' ) ? AgeWallet_Gating_Manager::VERIFIED_COOKIE_NAME : 'agewallet_verified';
+			$renew_url = ( class_exists( 'AgeWallet_Renewal' ) && AgeWallet_Renewal::is_enabled() ) ? AgeWallet_Renewal::rest_url() : '';
+			$marker    = class_exists( 'AgeWallet_Renewal' ) ? AgeWallet_Renewal::MARKER_COOKIE : '';
+			return '(function(){function ok(){var m=document.cookie.match(new RegExp("(?:^|; )"+' . wp_json_encode( $cookie ) . '+"=([^;]+)"));'
+				. 'if(!m){return false;}var v=decodeURIComponent(m[1]);if(!/^[a-zA-Z0-9+\/=]+\.[a-f0-9]{64}$/.test(v)){return false;}'
+				. 'try{var p=JSON.parse(atob(v.split(".")[0]));if(!p||"number"!==typeof p.exp){return false;}return p.exp*1000>Date.now();}catch(e){return false;}}'
+				. 'function show(){var a=document.querySelectorAll(".agewallet-card-content"),i;for(i=0;i<a.length;i++){a[i].style.display="";}'
+				. 'var n=document.querySelectorAll(".agewallet-card-mask");for(i=0;i<n.length;i++){n[i].style.display="none";}}'
+				. 'if(ok()){show();return;}var u=' . wp_json_encode( $renew_url ) . ',k=' . wp_json_encode( $marker ) . ';'
+				. 'if(!u||!k||!new RegExp("(?:^|; )"+k+"=1(?:;|$)").test(document.cookie)){return;}'
+				. 'var c=function(v){if(v){if(ok()){show();}}},s=window.agewalletRenewal;'
+				. 'if(s){if(s.done){c(s.verified);}else{s.callbacks.push(c);}return;}'
+				. 's=window.agewalletRenewal={done:false,verified:false,callbacks:[c]};'
+				. 'var f=function(v){if(s.done){return;}s.done=true;s.verified=v;for(var i=0;i<s.callbacks.length;i++){s.callbacks[i](v);}};'
+				. 'var x=new XMLHttpRequest();x.open("POST",u,true);x.withCredentials=true;'
+				. 'x.onload=function(){var r=null;try{r=JSON.parse(x.responseText);}catch(e){}f(r?true===r.verified:false);};'
+				. 'x.onerror=function(){f(false);};x.send();})();';
 		}
 
 		/**
@@ -753,6 +785,9 @@ if ( ! class_exists( 'AgeWallet_WooCommerce' ) ) {
 			self::$store_api_checkout = $request instanceof WP_REST_Request
 				&& 'POST' === $request->get_method()
 				&& (bool) preg_match( self::STORE_API_CHECKOUT_ROUTE, (string) $request->get_route() );
+			if ( self::$store_api_checkout && class_exists( 'AgeWallet_Helpers' ) ) {
+				AgeWallet_Helpers::instance()->allow_inline_renewal();
+			}
 			return $response;
 		}
 
@@ -764,6 +799,9 @@ if ( ! class_exists( 'AgeWallet_WooCommerce' ) ) {
 		 * @param WP_Error $errors The checkout's errors.
 		 */
 		public function refuse_classic_checkout( $data, $errors ) {
+			if ( class_exists( 'AgeWallet_Helpers' ) ) {
+				AgeWallet_Helpers::instance()->allow_inline_renewal();
+			}
 			if ( $errors instanceof WP_Error && self::cart_requires_verification() ) {
 				$errors->add( 'agewallet_age_verification_required', self::refusal_message() );
 			}
