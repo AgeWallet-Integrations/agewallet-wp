@@ -28,6 +28,13 @@
         private $verified_cookie_valid = null;
 
         /**
+         * Whether visitor_is_verified() may renew inline in this request (allow_inline_renewal()).
+        * @since 1.7.0
+        * @var   bool
+        */
+        private $inline_renewal_allowed = false;
+
+        /**
          * Ensures only one instance of the helper class is loaded.
         * @since  0.1.0
         * @static
@@ -228,23 +235,28 @@
         /**
          * Generates a signed cookie value.
          * Format: base64(json_payload) . signature
-         * @param string      $salt     Optional unique salt (e.g., nonce).
-         * @param string|null $metadata Optional opaque per-verification metadata to embed.
+         * Payload: status, salt, exp (the $expires_at AgeWallet gave, or 24 hours from now when it
+         * gave none), metadata when set. The agewallet_cookie_payload filter may shorten exp but not
+         * move it past $expires_at.
+         *
+         * @param string      $salt       Optional unique salt (e.g., nonce).
+         * @param string|null $metadata   Optional opaque per-verification metadata to embed.
+         * @param int|null    $expires_at Optional Unix time AgeWallet's result holds until.
          * @return string Signed cookie string.
          */
-        public function generate_signed_cookie( $salt = '', $metadata = null ) {
+        public function generate_signed_cookie( $salt = '', $metadata = null, $expires_at = null ) {
             $secret = $this->ensure_hmac_secret();
             if ( empty( $salt ) ) {
                 $salt = $this->generate_random_hex(8);
             }
 
+            $expires_at = ( is_numeric( $expires_at ) && (int) $expires_at > time() ) ? (int) $expires_at : null;
+
             // Payload
             $payload = array(
                 'status' => 'verified',
                 'salt'   => $salt,
-                // 24 Hour Safety Net: Even though browser session deletes cookie on close,
-                // this ensures a stolen cookie string expires in 24h.
-                'exp'    => time() + ( DAY_IN_SECONDS ),
+                'exp'    => null !== $expires_at ? $expires_at : time() + DAY_IN_SECONDS,
             );
 
             if ( is_string( $metadata ) && '' !== $metadata ) {
@@ -253,6 +265,9 @@
 
             // Hook to add extra data
             $payload = apply_filters( 'agewallet_cookie_payload', $payload );
+            if ( null !== $expires_at && is_array( $payload ) && ( ! isset( $payload['exp'] ) || (int) $payload['exp'] > $expires_at ) ) {
+                $payload['exp'] = $expires_at;
+            }
 
             $encoded_payload = base64_encode( json_encode( $payload ) );
             $signature = hash_hmac( 'sha256', $encoded_payload, $secret );
@@ -385,16 +400,100 @@
         }
 
         /**
-         * True when the current visitor counts as age-verified: has_valid_verified_cookie(), passed
-         * through the agewallet_visitor_is_verified filter. Used by the WooCommerce purchase check
-         * and the cart and checkout (AgeWallet_WooCommerce::visitor_is_verified()), and by the
-         * Strict mode content route (AgeWallet_API).
+         * True when the current visitor counts as age-verified: has_valid_verified_cookie(), or a
+         * background renewal from the visitor's renewal cookie (AgeWallet_Renewal::renew_for_visitor())
+         * on a request that can still set cookies (can_renew_inline()), passed through the
+         * agewallet_visitor_is_verified filter. Used by the WooCommerce purchase check and the cart
+         * and checkout (AgeWallet_WooCommerce::visitor_is_verified()), and by the Strict mode content
+         * route (AgeWallet_API).
          *
          * @since 1.6.0
          * @return bool
          */
         public function visitor_is_verified() {
-            return (bool) apply_filters( 'agewallet_visitor_is_verified', $this->has_valid_verified_cookie() );
+            $verified = $this->has_valid_verified_cookie();
+            if ( ! $verified && class_exists( 'AgeWallet_Renewal' ) && $this->can_renew_inline() ) {
+                $verified = AgeWallet_Renewal::instance()->renew_for_visitor();
+            }
+            return (bool) apply_filters( 'agewallet_visitor_is_verified', $verified );
+        }
+
+        /**
+         * Lets visitor_is_verified() renew inline for the rest of this request. Called where the
+         * plugin decides on a response that is never page-cached: the Strict mode content route, the
+         * cart and checkout pages on template_redirect, and the Store API and classic checkout
+         * submissions.
+         *
+         * @since 1.7.0
+         * @return void
+         */
+        public function allow_inline_renewal() {
+            $this->inline_renewal_allowed = true;
+        }
+
+        /**
+         * True when this request may renew inline: allow_inline_renewal() was called and headers
+         * are not yet sent.
+         *
+         * @since 1.7.0
+         * @return bool
+         */
+        public function can_renew_inline() {
+            return $this->inline_renewal_allowed && ! headers_sent();
+        }
+
+        /**
+         * Sets the verification cookie from PHP (a renewal), with the attributes the success page
+         * uses (agewallet_cookie_path, agewallet_verified_cookie_attributes), as a browser-session
+         * cookie readable by the gate script. The request's own $_COOKIE carries the new value.
+         *
+         * @since 1.7.0
+         * @param string $cookie_value A value from generate_signed_cookie().
+         * @return void
+         */
+        public function set_verified_cookie( $cookie_value ) {
+            $cookie_name = defined( 'AgeWallet_Gating_Manager::VERIFIED_COOKIE_NAME' )
+                ? AgeWallet_Gating_Manager::VERIFIED_COOKIE_NAME
+                : 'agewallet_verified';
+
+            $_COOKIE[ $cookie_name ]     = $cookie_value;
+            $this->verified_cookie_valid = null;
+
+            if ( headers_sent() ) {
+                return;
+            }
+
+            $attributes = array_change_key_case( (array) apply_filters( 'agewallet_verified_cookie_attributes', $this->verified_cookie_attributes() ), CASE_LOWER );
+
+            setcookie(
+                $cookie_name,
+                $cookie_value,
+                array(
+                    'expires'  => 0,
+                    'path'     => isset( $attributes['path'] ) ? (string) $attributes['path'] : '/',
+                    'domain'   => isset( $attributes['domain'] ) ? (string) $attributes['domain'] : '',
+                    'secure'   => ! empty( $attributes['secure'] ),
+                    'httponly' => false,
+                    'samesite' => isset( $attributes['samesite'] ) ? (string) $attributes['samesite'] : 'Lax',
+                )
+            );
+        }
+
+        /**
+         * The verification cookie's default attributes: the site path, SameSite=Lax, Secure on HTTPS.
+         *
+         * @since 1.7.0
+         * @return array
+         */
+        private function verified_cookie_attributes() {
+            $attributes = array(
+                'path'     => $this->get_site_path(),
+                'SameSite' => 'Lax',
+            );
+            if ( is_ssl() ) {
+                $attributes['Secure'] = true;
+            }
+            return $attributes;
         }
 
         /**
@@ -413,14 +512,7 @@
                 return;
             }
 
-            $attributes = array(
-                'path'     => $this->get_site_path(),
-                'SameSite' => 'Lax',
-            );
-            if ( is_ssl() ) {
-                $attributes['Secure'] = true;
-            }
-            $attributes = array_change_key_case( (array) apply_filters( 'agewallet_verified_cookie_attributes', $attributes ), CASE_LOWER );
+            $attributes = array_change_key_case( (array) apply_filters( 'agewallet_verified_cookie_attributes', $this->verified_cookie_attributes() ), CASE_LOWER );
 
             setcookie(
                 $cookie_name,

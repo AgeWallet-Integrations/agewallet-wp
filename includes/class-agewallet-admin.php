@@ -152,6 +152,9 @@ class AgeWallet_Admin {
 		add_settings_section( 'agewallet_sec_metadata', __( 'Verification Metadata', 'agewallet-oidc-client' ), array( $this, 'render_metadata_section_description' ), 'agewallet-credentials' );
 		add_settings_field( 'agewallet_metadata_mode', __( 'Metadata source', 'agewallet-oidc-client' ), array( $this, 'render_metadata_source_ui' ), 'agewallet-credentials', 'agewallet_sec_metadata' );
 
+		register_setting( $this->group_credentials, AgeWalletOIDCClientPro::OPT_RENEWAL_ENABLED, array( 'sanitize_callback' => array( $this, 'sanitize_checkbox' ), 'default' => 1 ) );
+		add_settings_section( 'agewallet_sec_renewal', __( 'Background Renewal', 'agewallet-oidc-client' ), array( $this, 'render_renewal_section_description' ), 'agewallet-credentials' );
+		add_settings_field( AgeWalletOIDCClientPro::OPT_RENEWAL_ENABLED, __( 'Renewal', 'agewallet-oidc-client' ), array( $this, 'render_checkbox' ), 'agewallet-credentials', 'agewallet_sec_renewal', array( 'label_for' => AgeWalletOIDCClientPro::OPT_RENEWAL_ENABLED, 'default' => 1, 'label' => __( 'Renew a visitor\'s verification in the background when it runs out', 'agewallet-oidc-client' ) ) );
 		// --- Group 2: Guarding ---
 		register_setting( $this->group_guarding, 'agewallet_protection_mode', array( 'sanitize_callback' => 'sanitize_text_field', 'default' => 'standard' ) );
 		register_setting( $this->group_guarding, AgeWalletOIDCClientPro::OPT_BLOCK_MODE, array( 'sanitize_callback' => array( $this, 'sanitize_block_mode' ), 'default' => 'none' ) );
@@ -586,6 +589,10 @@ class AgeWallet_Admin {
 		echo '<p>' . esc_html__( 'Choose which products shoppers must verify their age to buy. Shoppers browse and add to the cart as usual; the cart and checkout pages ask them to verify (the Cart message and checkout message settings below choose where), and an order placed without verifying is refused. Per-checkout context (cart hash, total, etc.) is attached as metadata to verifications that start from the cart or checkout page.', 'agewallet-oidc-client' ) . '</p>';
 		echo '<p><strong>' . esc_html__( 'Express checkout.', 'agewallet-oidc-client' ) . '</strong> ' . esc_html__( 'AgeWallet hides the express checkout buttons that payment plugins place in WooCommerce\'s cart page checkout area, the classic mini-cart, the classic checkout (above the customer details and in the payment area) and the Cart and Checkout blocks\' express payment area until the shopper has verified, and it refuses any order an unverified shopper places through WooCommerce\'s checkout, the classic form or the Store API. Tested with WooPayments 11.2.0, WooCommerce Stripe 11.1.1 and WooCommerce PayPal Payments 4.2.0. Express buttons on product pages are not hidden: turn that location off in your payment plugin\'s settings. Anything else is not supported.', 'agewallet-oidc-client' ) . '</p>';
 		echo '<p class="description">' . esc_html__( 'The shopper\'s journey and the product settings are described in the Usage Guide (AgeWallet → Usage Guide). Use the `agewallet_wc_checkout_metadata` filter to fully customise the metadata payload from code.', 'agewallet-oidc-client' ) . '</p>';
+	}
+
+	public function render_renewal_section_description() {
+		echo '<p>' . esc_html__( 'A visitor\'s verification lasts as long as the rules for their location allow. When it runs out while their browser is still open, AgeWallet checks the rules for their current location and renews access in the background if those rules allow it.', 'agewallet-oidc-client' ) . '</p>';
 	}
 
 	public function render_wc_metadata_fields_ui() {

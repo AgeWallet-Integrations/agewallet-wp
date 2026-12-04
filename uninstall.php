@@ -57,6 +57,19 @@ function agewallet_uninstall_delete_options( $wpdb ) {
  */
 function agewallet_uninstall_clear_cron() {
 	wp_clear_scheduled_hook( 'agewallet_scheduled_purge_event' );
+	wp_clear_scheduled_hook( 'agewallet_renewal_cleanup' );
+}
+
+/**
+ * Drop the renewal table ({prefix}agewallet_renewals) of the current site.
+ *
+ * @param wpdb $wpdb WordPress database handle.
+ * @return void
+ */
+function agewallet_uninstall_drop_renewal_table( $wpdb ) {
+	$table = $wpdb->prefix . 'agewallet_renewals';
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Uninstall removes the plugin's own table; the name is built from the site prefix.
+	$wpdb->query( "DROP TABLE IF EXISTS {$table}" );
 }
 
 /**
@@ -137,10 +150,12 @@ if ( is_multisite() ) {
 		agewallet_uninstall_delete_options( $wpdb );
 		agewallet_uninstall_clear_cron();
 		agewallet_uninstall_remove_cache_dir();
+		agewallet_uninstall_drop_renewal_table( $wpdb );
 		restore_current_blog();
 	}
 } else {
 	agewallet_uninstall_delete_options( $wpdb );
 	agewallet_uninstall_clear_cron();
 	agewallet_uninstall_remove_cache_dir();
+	agewallet_uninstall_drop_renewal_table( $wpdb );
 }

@@ -16,7 +16,7 @@ This plugin includes a number of action and filter hooks to allow for advanced c
 * `agewallet_launch_url` (filter) - Modify the `/agewallet/launch/` URL.
 * `agewallet_cookie_path` (filter) - Modify the path used for the verification cookie.
 * `agewallet_current_url` (filter) - Override the auto-detected current URL.
-* `agewallet_cookie_payload` (filter) - Modify the data array stored inside the signed cookie before it is signed.
+* `agewallet_cookie_payload` (filter) - Modify the data array stored inside the signed cookie before it is signed. `exp` is the time AgeWallet gives for the verification (24 hours from now when it gives none); the filter can shorten it but not move it past that time.
 * `agewallet_cookie_validation_error` (action) - Fires when a cookie fails validation: a bad HMAC signature (error_type `signature_mismatch`) or an expired payload (error_type `expired`) (args: error_type, cookie_value).
 
 = Metadata Builder (class-agewallet-metadata-builder.php) =
@@ -26,16 +26,26 @@ This plugin includes a number of action and filter hooks to allow for advanced c
 * `agewallet_state_transient_expiration` (filter) - Change the expiration time for the OIDC session transient.
 * `agewallet_auth_request_params` (filter) - Modify the parameters sent in the authorization request to AgeWallet.
 * `agewallet_metadata` (filter) - Modify the metadata string just before it is signed and attached to the verification request. Receives the value produced by the configured metadata source (Off, Static text, or Auto JSON of selected fields).
-* `agewallet_oidc_error` (action) - Fires when an error is returned from the AgeWallet callback.
+* `agewallet_oidc_error` (action) - Fires when an error is returned from the AgeWallet callback (args: error, error_description), including `region_forbidden` for a visitor in a location the business's rules make Forbidden.
+* `agewallet_forbidden_page_args` (filter) - Modify the page shown for `region_forbidden`: receives and returns `array( 'title' => 'Not available', 'message' => "This site isn't available in your location.", 'link_url' => '', 'link_text' => '' )`. A link is shown when both link values are set.
 * `agewallet_token_request_args` (filter) - Modify the arguments for the server-to-server token exchange request.
-* `agewallet_verification_success` (action) - Fires immediately after a user's age is successfully verified.
+* `agewallet_verification_success` (action) - Fires immediately after a user's age is successfully verified (args: the `/userinfo` response, the token response without `refresh_token`).
+* `agewallet_refresh_token_issued` (action) - Fires for every new refresh token: after a verification and after each renewal (args: `string $refresh_token`, `array( 'age_verified' => true, 'expires_at' => int|null )`, `'verification'` or `'renewal'`). Each refresh token works once: a renewal replaces it, so code that keeps one (for example on a user account) keeps the one from the latest call.
 * `agewallet_verified_cookie_attributes` (filter) - Modify the attributes (path, domain, expires, etc.) of the verification cookie.
 * `agewallet_final_redirect_url` (filter) - Modify the final URL the user is redirected to after successful verification.
 * `agewallet_before_render_success_page` (action) - Fires before the success page HTML is rendered, allowing for a complete override.
 
+= Background Renewal (class-agewallet-renewal.php) =
+* `agewallet_renewal_enabled` (filter) - Decide whether renewal runs for the current request: receives the Background renewal setting (true by default), returns the decision.
+* `agewallet_visitor_ip` (filter) - Modify the visitor's IP address sent with a renewal: receives the connection's address (`REMOTE_ADDR`). A private, loopback or reserved address is not sent; the renewal is skipped.
+* `agewallet_renewal_request_args` (filter) - Modify the arguments for the server-to-server renewal request (timeout, proxy, headers).
+* `agewallet_renewal_success` (action) - Fires when AgeWallet renews a verification (args: `array( 'age_verified' => true, 'expires_at' => int )`).
+* `agewallet_renewal_failed` (action) - Fires when a renewal is refused or fails (args: `string $error`, `string $error_description`), for example `invalid_grant` or `invalid_request` "Renewal refused: invalid IP".
+* `agewallet/v1/renew` (REST route, POST) - Renews the visitor from their renewal cookie; answers `{ "verified": true }` with the new cookies set, or `{ "verified": false }`. The gate script and the masked product cards' script call it on cached pages.
+
 = Gating Manager (class-agewallet-gating-manager.php) =
 * `agewallet_should_gate_request` (filter) - Override the final boolean decision on whether to gate the current page.
-* `agewallet_gate_script_data` (filter) - Modify the data array passed to the front-end `gate.js` script.
+* `agewallet_gate_script_data` (filter) - Modify the data array passed to the front-end `gate.js` script. It includes `renewUrl` (the `agewallet/v1/renew` address, empty when renewal is off) and `renewalMarker` (`agewallet_renewable`).
 * `agewallet_gate_template_args` (filter) - Modify the array of data used to build the age gate HTML.
 * `agewallet_after_gate_buttons` (action) - Add custom HTML content after the Agree/Disagree buttons on the gate.
 * `agewallet_meta_box_save` (action) - Fires when the age restriction setting is saved for a post or page.
@@ -61,7 +71,7 @@ This plugin includes a number of action and filter hooks to allow for advanced c
 = WooCommerce (class-agewallet-woocommerce.php & class-agewallet-product-flags.php) =
 * `agewallet_wc_checkout_metadata` (filter) - Modify the per-checkout JSON metadata blob (cart hash, total, currency, line item count, billing country, etc.) before it is attached to the verification.
 * `agewallet_cart_has_regulated_items` (filter) - Override the boolean decision on whether the current WC cart contains regulated items, for the cart and checkout pages' message and the order refusals under "Only the products you flag". It does not affect the order-save backstop, which reads each order line's product (see `AgeWallet_WooCommerce::product_requires_verification()`), except the first save of an empty order, which asks the cart. Useful for custom rules such as "regulated if cart total exceeds X" or "regulated if shipping to a specific country".
-* `agewallet_visitor_is_verified` (filter, applied in `class-agewallet-helpers.php`) - Decide on the server whether the current visitor counts as age-verified: receives whether the request carries a valid (signed, unexpired) verification cookie, returns the decision. Used by the cart and checkout pages' message, the order refusals, the verification record and the Strict mode content route; not by the browser-side reveal of gated pages and masked listing cards. Useful for accepting a site's own proof of age (for example, a membership system).
+* `agewallet_visitor_is_verified` (filter, applied in `class-agewallet-helpers.php`) - Decide on the server whether the current visitor counts as age-verified: receives whether the request carries a valid (signed, unexpired) verification cookie or was renewed in the background, returns the decision. Used by the cart and checkout pages' message, the order refusals, the verification record and the Strict mode content route; not by the browser-side reveal of gated pages and masked listing cards. Useful for accepting a site's own proof of age (for example, a membership system).
 * `agewallet_wc_verified_order` (action) - Fires when an order placed by a verified shopper has been given its verification record (args: `WC_Order $order`, `string $verified_at` in UTC `Y-m-d H:i:s`). Fires after the classic checkout creates the order, after the Store API places it (the Checkout block and express buttons), and after a payment plugin that builds orders itself first saves one in a verified shopper's request.
 * `agewallet_regulated_cart_triggers` (filter) - Modify the array of product IDs, category term IDs, and tag term IDs that triggered the regulated-cart check. Used both for the gating decision and for the cart_triggers audit field stored in metadata.
 
@@ -76,7 +86,8 @@ An order placed by a shopper who hasn't verified, when the cart or the order hol
 The backstop never runs for wp-admin screens, cron, WP-CLI, Action Scheduler jobs or users who can edit shop orders; the classic checkout and Store API refusals look only at the cart and the visitor's verification.
 
 = Public Helper Functions =
-* `agewallet_get_metadata()` - Returns the metadata value attached to the currently verified user's session as a string, or null if not available. Reads from the signed verification cookie payload.
+* `agewallet_get_metadata()` - Returns the metadata value attached to the currently verified user's session as a string, or null if not available. Reads from the signed verification cookie payload; a renewed cookie carries the same metadata.
+* `agewallet_renew( $refresh_token )` - Renews from a refresh token your own code kept (for example on a user account, from `agewallet_refresh_token_issued`), with the plugin's Client ID and Secret and the visitor's IP address. On success it sets the verification cookie for the current visitor (when headers are not yet sent), fires `agewallet_refresh_token_issued` with the new token, and returns `array( 'age_verified' => true, 'expires_at' => int, 'refresh_token' => string )`; otherwise a `WP_Error` whose code is AgeWallet's error (for example `invalid_grant`). The plugin keeps no copy of the token.
 
 = Public PHP Methods =
 * `AgeWallet_WooCommerce::checkout_gating_mode()` - Returns the configured WC Checkout gating mode as a string: `'off'`, `'force-always'`, or `'conditional-on-cart'`.
@@ -89,7 +100,7 @@ The backstop never runs for wp-admin screens, cron, WP-CLI, Action Scheduler job
 * `AgeWallet_WooCommerce::refuses( $product )` - Returns true when this visitor can't have this product in an order yet: the product needs verification, the request is a shopper's (not wp-admin, cron, WP-CLI, a scheduled action or a user who can edit shop orders), and the visitor hasn't verified.
 * `AgeWallet_WooCommerce::refusal_message()` - Returns the text shoppers see when an order is refused.
 * `AgeWallet_WooCommerce::record_verification( $order )` - Writes the verification record on an order when the current request's visitor is verified, once, and fires `agewallet_wc_verified_order`.
-* `AgeWallet_WooCommerce::visitor_is_verified()` - Returns true when the current request's visitor counts as verified: a valid (signed, unexpired) verification cookie, passed through the `agewallet_visitor_is_verified` filter.
+* `AgeWallet_WooCommerce::visitor_is_verified()` - Returns true when the current request's visitor counts as verified: a valid (signed, unexpired) verification cookie or a background renewal, passed through the `agewallet_visitor_is_verified` filter.
 * `AgeWallet_WooCommerce::cart_contains_regulated_items()` - Returns true when the current WC cart contains at least one item flagged as regulated.
 * `AgeWallet_WooCommerce::get_regulated_triggers()` - Returns an associative array of product IDs, category term IDs, and tag term IDs that triggered the regulated-cart check.
 * `AgeWallet_WooCommerce::default_metadata_fields()` - Returns the default set of cart-context fields for the checkout metadata, `cart_hash`, `cart_total` and `currency` (the Checkout metadata fields setting's default).

@@ -903,7 +903,7 @@ class WooCommerceRulesTest extends TestCase {
 		$this->assertStringContainsString( '<li class="wc-block-product" data-wp-key="product-item-901"><div class="agewallet-card-mask"', $out );
 		$this->assertStringContainsString( 'Verify your age to view this product.', $out );
 		$this->assertStringContainsString( '<div class="agewallet-card-content" style="display:none;"><h3>Gated</h3><ul class="tags"><li>a</li><li>b</li></ul></div>', $out );
-		$this->assertStringContainsString( "<script>\n(function(){var m=document.cookie.match(", $out );
+		$this->assertStringContainsString( "<script>\n(function(){function ok(){var m=document.cookie.match(", $out );
 		$this->assertStringEndsWith( '</li>' . $open . '</ul>', $out );
 		$this->assertSame( 1, substr_count( $out, 'class="agewallet-card-mask"' ) );
 	}

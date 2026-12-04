@@ -390,6 +390,8 @@ class AgeWallet_Gating_Manager {
 				'bodyClassPending' => 'agewallet-gated-pending',
 				'gateHtml'         => '',
 				'isOverlayActive'  => false,
+				'renewUrl'         => ( class_exists( 'AgeWallet_Renewal' ) && AgeWallet_Renewal::is_enabled() ) ? AgeWallet_Renewal::rest_url() : '',
+				'renewalMarker'    => class_exists( 'AgeWallet_Renewal' ) ? AgeWallet_Renewal::MARKER_COOKIE : '',
 			);
 
 			// The page needs the gate assets, but only show the WHOLE-PAGE OVERLAY when the page is
