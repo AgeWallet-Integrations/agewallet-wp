@@ -48,6 +48,8 @@ $script_data = array(
 		? AgeWallet_Helpers::instance()->sign_metadata( $aw_md_value )
 		: '',
 	'bodyClassPending' => 'agewallet-strict-loading',
+	'renewUrl'         => ( class_exists( 'AgeWallet_Renewal' ) && AgeWallet_Renewal::is_enabled() ) ? AgeWallet_Renewal::rest_url() : '',
+	'renewalMarker'    => class_exists( 'AgeWallet_Renewal' ) ? AgeWallet_Renewal::MARKER_COOKIE : '',
 );
 
 $script_data  = apply_filters( 'agewallet_gate_script_data', $script_data );

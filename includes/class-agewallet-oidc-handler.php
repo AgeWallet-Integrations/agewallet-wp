@@ -487,6 +487,10 @@
              // HOOK: Allow custom actions when an OIDC error occurs.
              do_action('agewallet_oidc_error', $error, $error_description);
 
+             if ( 'region_forbidden' === $error ) {
+                 $this->render_forbidden_page();
+             }
+
              // Handle other errors (User cancellation or other OIDC errors)
              if ('access_denied' === $error) {
                   if ('Verification failed' === $error_description) {
@@ -663,8 +667,13 @@
          }
 
          $this->log_debug('[OIDC Handler] Userinfo check successful.', ['sub' => $userinfo_data['sub']]);
+
+         $refresh_token = ( isset( $token_data['refresh_token'] ) && is_string( $token_data['refresh_token'] ) ) ? $token_data['refresh_token'] : '';
+         $public_token_data = $token_data;
+         unset( $public_token_data['refresh_token'] );
+
          // HOOK: Fires right after a user is successfully verified.
-         do_action('agewallet_verification_success', $userinfo_data, $token_data);
+         do_action('agewallet_verification_success', $userinfo_data, $public_token_data);
          // --- End UserInfo Check ---
 
          // Extract metadata returned by the AgeWallet server (round-tripped from /authorize).
@@ -673,8 +682,58 @@
              $returned_metadata = $userinfo_data['metadata'];
          }
 
+         $expires_at = ( isset( $userinfo_data['expires_at'] ) && is_numeric( $userinfo_data['expires_at'] ) && (int) $userinfo_data['expires_at'] > time() )
+             ? (int) $userinfo_data['expires_at']
+             : null;
+
+         $renewal_handle = null;
+         if ( '' !== $refresh_token ) {
+             // HOOK: Fires for every new refresh token (here after a verification; AgeWallet_Renewal after each renewal).
+             do_action(
+                 'agewallet_refresh_token_issued',
+                 $refresh_token,
+                 array( 'age_verified' => true, 'expires_at' => $expires_at ),
+                 'verification'
+             );
+             if ( class_exists( 'AgeWallet_Renewal' ) && AgeWallet_Renewal::is_enabled() ) {
+                 $renewal_handle = AgeWallet_Renewal::instance()->store( $refresh_token, $returned_metadata );
+             }
+         }
+
          // --- 8. Proceed to Success Page (after successful verification) ---
-         $this->proceed_to_success($redirect_to, $nonce, $returned_metadata);
+         $this->proceed_to_success($redirect_to, $nonce, $returned_metadata, $expires_at, $renewal_handle);
+     }
+
+     /**
+      * The page for a visitor whose location the merchant's industry rules make Forbidden
+      * (error=region_forbidden on the callback): a 403 with a title and message and no retry
+      * button. agewallet_forbidden_page_args receives and returns
+      * array( 'title' => …, 'message' => …, 'link_url' => '', 'link_text' => '' ); a link is shown
+      * when both link values are set.
+      *
+      * @since 1.7.0
+      * @return void Ends the request.
+      */
+     private function render_forbidden_page() {
+         $args = apply_filters(
+             'agewallet_forbidden_page_args',
+             array(
+                 'title'     => __( 'Not available', 'agewallet-oidc-client' ),
+                 'message'   => __( "This site isn't available in your location.", 'agewallet-oidc-client' ),
+                 'link_url'  => '',
+                 'link_text' => '',
+             )
+         );
+         $die_args = array( 'response' => 403 );
+         if ( ! empty( $args['link_url'] ) && ! empty( $args['link_text'] ) ) {
+             $die_args['link_url']  = esc_url( $args['link_url'] );
+             $die_args['link_text'] = esc_html( $args['link_text'] );
+         }
+         wp_die(
+             esc_html( isset( $args['message'] ) ? $args['message'] : '' ),
+             esc_html( isset( $args['title'] ) ? $args['title'] : '' ),
+             $die_args // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- link_url and link_text are escaped above; response is an integer.
+         );
      }
 
 
@@ -749,7 +808,21 @@
          // Generate Signed Cookie using unique nonce as salt, embedding any round-tripped metadata.
          $nonce_salt    = isset($transient_data['nonce']) ? $transient_data['nonce'] : '';
          $cookie_meta   = isset($transient_data['metadata']) && is_string($transient_data['metadata']) ? $transient_data['metadata'] : null;
-         $cookie_value  = AgeWallet_Helpers::instance()->generate_signed_cookie( $nonce_salt, $cookie_meta );
+         $expires_at    = isset($transient_data['expires_at']) ? (int) $transient_data['expires_at'] : null;
+         $cookie_value  = AgeWallet_Helpers::instance()->generate_signed_cookie( $nonce_salt, $cookie_meta, $expires_at );
+
+         if ( class_exists( 'AgeWallet_Renewal' ) ) {
+             $renewal    = AgeWallet_Renewal::instance();
+             $old_handle = isset( $_COOKIE[ AgeWallet_Renewal::COOKIE ] ) ? sanitize_text_field( wp_unslash( $_COOKIE[ AgeWallet_Renewal::COOKIE ] ) ) : '';
+             if ( '' !== $old_handle ) {
+                 $renewal->delete( $old_handle );
+             }
+             if ( ! empty( $transient_data['renewal_handle'] ) ) {
+                 $renewal->set_cookies( (string) $transient_data['renewal_handle'] );
+             } elseif ( '' !== $old_handle ) {
+                 $renewal->clear_cookies();
+             }
+         }
 
          $this->log_debug('[OIDC Handler] Setting signed session cookie (expires on browser close).');
 
@@ -850,10 +923,11 @@
 
      /**
       * Helper function to perform the steps needed to redirect to the success page.
-      * passes Nonce for HMAC salt. Metadata (if any) round-trips via the success transient.
+      * passes Nonce for HMAC salt. Metadata, expires_at and the renewal handle (if any) round-trip
+      * via the success transient.
       * @since 0.1.0
       */
-     private function proceed_to_success( $redirect_to, $nonce, $metadata = null ) {
+     private function proceed_to_success( $redirect_to, $nonce, $metadata = null, $expires_at = null, $renewal_handle = null ) {
          $success_token = AgeWallet_Helpers::instance()->generate_random_hex(16);
          $success_transient_key = self::SUCCESS_TOKEN_PREFIX . $success_token;
 
@@ -864,6 +938,12 @@
          ];
          if ( is_string( $metadata ) && '' !== $metadata ) {
              $transient_data['metadata'] = $metadata;
+         }
+         if ( null !== $expires_at ) {
+             $transient_data['expires_at'] = (int) $expires_at;
+         }
+         if ( is_string( $renewal_handle ) && '' !== $renewal_handle ) {
+             $transient_data['renewal_handle'] = $renewal_handle;
          }
 
          $set_success_transient = set_transient($success_transient_key, wp_json_encode($transient_data), 2 * MINUTE_IN_SECONDS);

@@ -21,12 +21,15 @@
     // - apiEndpoint: (String) URL to fetch content from.
     // - launchUrl: (String) URL endpoint to start the verification flow (/agewallet/launch/).
     // - redirectUrl: (String) Fallback return URL (from PHP).
+    // - renewUrl: (String) POST agewallet/v1/renew address ('' when renewal is off).
+    // - renewalMarker: (String) Name of the readable cookie set while a renewal can be tried.
 
     /**
-     * Function to check if the verification cookie exists.
-     * Checks for Signed Cookie Format (Base64.Signature)
+     * Function to check if the verification cookie exists and has not expired.
+     * Checks for Signed Cookie Format (Base64.Signature) and the payload's exp (Unix seconds).
+     * The signature itself is checked on the server.
      * @param {string} cookieName The name of the cookie to check.
-     * @returns {boolean} True if the cookie exists and matches the signed format.
+     * @returns {boolean} True if the cookie exists, matches the signed format and exp is in the future.
      */
     function isVerified(cookieName) {
         if (!cookieName) {
@@ -45,12 +48,79 @@
         // Hex (SHA256): [a-f0-9]{64}
         var signatureRegex = /^[a-zA-Z0-9+/=]+\.[a-f0-9]{64}$/;
 
-        if (signatureRegex.test(cookieValue)) {
-            return true;
+        if (!signatureRegex.test(cookieValue)) {
+            console.warn('[AgeWallet Gate] Cookie present but invalid signature format.');
+            return false;
         }
 
-        console.warn('[AgeWallet Gate] Cookie present but invalid signature format.');
-        return false;
+        try {
+            var payload = JSON.parse(window.atob(cookieValue.split('.')[0]));
+            return !!payload && typeof payload.exp === 'number' && payload.exp * 1000 > Date.now();
+        } catch (e) {
+            return false;
+        }
+    }
+
+    /**
+     * True when a background renewal can be tried: a renewal address and the renewal marker cookie.
+     * @param {string} renewUrl The renewal address.
+     * @param {string} markerName The marker cookie's name.
+     * @returns {boolean}
+     */
+    function canRenew(renewUrl, markerName) {
+        return !!renewUrl && !!markerName
+            && new RegExp('(^| )' + markerName + '=1(;|$)').test(document.cookie);
+    }
+
+    /**
+     * POSTs to the renewal address once per page; the response sets the new cookies. Every caller
+     * on the page (this script, the masked product cards' script) shares the one request through
+     * window.agewalletRenewal = { done: bool, verified: bool, callbacks: [] }. Calls done(true) when
+     * the visitor is verified afterwards, done(false) otherwise.
+     * @param {string} renewUrl The renewal address.
+     * @param {string} cookieName The verification cookie's name.
+     * @param {function} done Callback with the result.
+     */
+    function renew(renewUrl, cookieName, done) {
+        var callback = function(verified) {
+            done(!!verified && isVerified(cookieName));
+        };
+        var state = window.agewalletRenewal;
+        if (state) {
+            if (state.done) {
+                callback(state.verified);
+            } else {
+                state.callbacks.push(callback);
+            }
+            return;
+        }
+        state = window.agewalletRenewal = { done: false, verified: false, callbacks: [callback] };
+        var finish = function(verified) {
+            if (state.done) return;
+            state.done = true;
+            state.verified = verified;
+            for (var i = 0; i < state.callbacks.length; i++) {
+                state.callbacks[i](verified);
+            }
+        };
+        try {
+            var xhr = new XMLHttpRequest();
+            xhr.open('POST', renewUrl, true);
+            xhr.withCredentials = true;
+            xhr.timeout = 15000;
+            xhr.onload = function() {
+                var answer = null;
+                try {
+                    answer = JSON.parse(xhr.responseText);
+                } catch (e) {}
+                finish(!!(answer && answer.verified === true));
+            };
+            xhr.onerror = function() { finish(false); };
+            xhr.ontimeout = function() { finish(false); };
+            xhr.send();
+        } catch (e) {
+            finish(false);
+        }
     }
 
     /**
@@ -226,9 +296,8 @@
         var apiEndpoint    = data.apiEndpoint || '';
         var launchUrl      = data.launchUrl || '';
         var signedMetadata = data.signedMetadata || '';
-
-        // Check verification status
-        var userIsVerified = isVerified(cookieName);
+        var renewUrl       = data.renewUrl || '';
+        var renewalMarker  = data.renewalMarker || '';
 
         // --- 1. REGISTER CLICKS FIRST (Safety) ---
         // Delegated Click Handler for "I Agree" buttons (works for both Overlay and Skeleton)
@@ -264,53 +333,69 @@
             }
         });
 
-        // --- 2. STRICT MODE LOGIC ---
-        if (isStrictMode) {
-            var showGate = function() {
-                showStrictGate(launchUrl, signedMetadata);
-            };
-            if (userIsVerified) {
-                // Verified: Fetch content via API and Inject; the gate if the API refuses the cookie
-                fetchAndInjectContent(apiEndpoint, showGate);
-            } else {
-                // Not Verified: Toggle from Spinner to Gate UI
-                showGate();
-            }
-            return; // Stop execution of Standard Mode logic
-        }
-
-        // --- 3. STANDARD MODE LOGIC (Overlay) ---
-        if (isOverlayActive) {
-            if (userIsVerified) {
-                document.body.classList.remove(bodyClassPending);
-                document.body.style.visibility = 'visible';
-            } else {
-                showOverlay(gateHtml);
-                document.body.classList.remove(bodyClassPending);
-                document.body.style.visibility = 'visible';
-            }
-        } else {
-             document.body.classList.remove(bodyClassPending);
-             document.body.style.visibility = 'visible';
-        }
-
-        // Handle Shortcode Content
-        handleProtectedBlocks(userIsVerified);
-
-        // Wrappers parsed after gate.js ran are handled once the page has finished parsing.
-        if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', function() {
-                handleProtectedBlocks(userIsVerified);
+        // --- 2. VERIFIED, OR RENEWED IN THE BACKGROUND ---
+        var userIsVerified = isVerified(cookieName);
+        if (!userIsVerified && canRenew(renewUrl, renewalMarker)) {
+            renew(renewUrl, cookieName, function(renewed) {
+                applyVerification(renewed);
             });
+        } else {
+            applyVerification(userIsVerified);
         }
 
-        // Hide button wrappers if verified
-        if (userIsVerified) {
-            var buttonWrappers = document.querySelectorAll('.agewallet-shortcode-wrapper');
-            if (buttonWrappers.length > 0) {
-                 buttonWrappers.forEach(function(wrapper){
-                     wrapper.style.display = 'none';
-                 });
+        /**
+         * Shows the page, the gate or the strict-mode content for the verification result.
+         * @param {boolean} userIsVerified Whether the visitor is verified.
+         */
+        function applyVerification(userIsVerified) {
+            // --- 3. STRICT MODE LOGIC ---
+            if (isStrictMode) {
+                var showGate = function() {
+                    showStrictGate(launchUrl, signedMetadata);
+                };
+                if (userIsVerified) {
+                    // Verified: Fetch content via API and Inject; the gate if the API refuses the cookie
+                    fetchAndInjectContent(apiEndpoint, showGate);
+                } else {
+                    // Not Verified: Toggle from Spinner to Gate UI
+                    showGate();
+                }
+                return; // Stop execution of Standard Mode logic
+            }
+
+            // --- 4. STANDARD MODE LOGIC (Overlay) ---
+            if (isOverlayActive) {
+                if (userIsVerified) {
+                    document.body.classList.remove(bodyClassPending);
+                    document.body.style.visibility = 'visible';
+                } else {
+                    showOverlay(gateHtml);
+                    document.body.classList.remove(bodyClassPending);
+                    document.body.style.visibility = 'visible';
+                }
+            } else {
+                 document.body.classList.remove(bodyClassPending);
+                 document.body.style.visibility = 'visible';
+            }
+
+            // Handle Shortcode Content
+            handleProtectedBlocks(userIsVerified);
+
+            // Wrappers parsed after gate.js ran are handled once the page has finished parsing.
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', function() {
+                    handleProtectedBlocks(userIsVerified);
+                });
+            }
+
+            // Hide button wrappers if verified
+            if (userIsVerified) {
+                var buttonWrappers = document.querySelectorAll('.agewallet-shortcode-wrapper');
+                if (buttonWrappers.length > 0) {
+                     buttonWrappers.forEach(function(wrapper){
+                         wrapper.style.display = 'none';
+                     });
+                }
             }
         }
     }

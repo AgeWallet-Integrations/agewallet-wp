@@ -166,7 +166,10 @@ class AgeWallet_API {
 	 * @return WP_REST_Response The JSON response containing HTML.
 	 */
 	public function get_content( $request ) {
-		// 1. Security Check: Verify AgeWallet Cookie.
+		// 1. Security Check: Verify AgeWallet Cookie (renewing in the background when it has run out).
+		if ( class_exists( 'AgeWallet_Helpers' ) ) {
+			AgeWallet_Helpers::instance()->allow_inline_renewal();
+		}
 		if ( ! $this->is_user_verified() ) {
 			return new WP_REST_Response(
 				array(

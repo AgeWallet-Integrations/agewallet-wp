@@ -25,6 +25,16 @@ if ( ! class_exists( 'WP_Error' ) ) {
 			return array_keys( $this->errors );
 		}
 
+		public function get_error_code() {
+			$codes = $this->get_error_codes();
+			return empty( $codes ) ? '' : $codes[0];
+		}
+
+		public function get_error_message( $code = '' ) {
+			$code = '' === $code ? $this->get_error_code() : $code;
+			return isset( $this->errors[ $code ][0] ) ? $this->errors[ $code ][0] : '';
+		}
+
 		public function get_error_messages( $code = '' ) {
 			if ( '' !== $code ) {
 				return isset( $this->errors[ $code ] ) ? $this->errors[ $code ] : array();
