@@ -153,6 +153,7 @@ This plugin is licensed under the GNU General Public License v2.0 or later. A co
 * Change: A verification lasts until the time AgeWallet gives for it (24 hours unless the rules for the visitor's location set a shorter time), instead of a fixed 24 hours. The gate, the shortcode and masked product cards now treat an expired verification as not verified on cached pages too.
 * Feature: A visitor in a location the business's rules make unavailable sees "This site isn't available in your location." instead of a verification error.
 * Fix: On the cart and checkout pages, a verification cookie that fails the check is now removed on classic themes too.
+* Fix: With a block theme, a gated page that contains an `[agewallet_protected]` section now shows the whole-page age gate. Before this, only the section was hidden.
 * Dev: New hooks `agewallet_visitor_ip`, `agewallet_renewal_enabled`, `agewallet_renewal_request_args`, `agewallet_forbidden_page_args`, `agewallet_renewal_success`, `agewallet_renewal_failed` and `agewallet_refresh_token_issued`, and the function `agewallet_renew()`. `agewallet_verification_success` no longer passes the refresh token. `agewallet_cookie_payload` can shorten the cookie's `exp` but not move it past the time AgeWallet gives.
 
 = 1.6.1 =

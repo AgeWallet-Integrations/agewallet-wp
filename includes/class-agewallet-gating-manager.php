@@ -59,6 +59,20 @@ class AgeWallet_Gating_Manager {
 	private $assets_enqueued = false;
 
 	/**
+	 * Whether maybe_enqueue_gate_assets() has run for the current request.
+	 * @since 1.7.0
+	 * @var bool
+	 */
+	private $assets_decided = false;
+
+	/**
+	 * Whether an [agewallet_protected] section was rendered before maybe_enqueue_gate_assets() ran.
+	 * @since 1.7.0
+	 * @var bool
+	 */
+	private $section_rendered = false;
+
+	/**
 	 * Ensures only one instance of the class is loaded.
 	 * @since  0.1.0
 	 * @static
@@ -358,9 +372,10 @@ class AgeWallet_Gating_Manager {
 	 */
 	public function maybe_enqueue_gate_assets() {
 		$this->log_debug( '[Gating Manager] Checking if gate assets should be enqueued.' );
+		$this->assets_decided = true;
 
-		// Use centralized check for context/rules.
-		$should_restrict = $this->should_restrict_content();
+		// Use centralized check for context/rules. A protected section already rendered needs the assets too.
+		$should_restrict = $this->should_restrict_content() || $this->section_rendered;
 
 		// Gated pages get the same assets for every visitor; gate.js checks the cookie in the browser.
 		if ( ! $should_restrict ) {
@@ -385,14 +400,7 @@ class AgeWallet_Gating_Manager {
 				}
 			}
 
-			$script_data = array(
-				'cookieName'       => self::VERIFIED_COOKIE_NAME,
-				'bodyClassPending' => 'agewallet-gated-pending',
-				'gateHtml'         => '',
-				'isOverlayActive'  => false,
-				'renewUrl'         => ( class_exists( 'AgeWallet_Renewal' ) && AgeWallet_Renewal::is_enabled() ) ? AgeWallet_Renewal::rest_url() : '',
-				'renewalMarker'    => class_exists( 'AgeWallet_Renewal' ) ? AgeWallet_Renewal::MARKER_COOKIE : '',
-			);
+			$script_data = $this->get_section_script_data();
 
 			// The page needs the gate assets, but only show the WHOLE-PAGE OVERLAY when the page is
 			// auto-gated (block mode / path / taxonomy / WooCommerce). A page that qualifies ONLY
@@ -428,6 +436,24 @@ class AgeWallet_Gating_Manager {
 		} elseif ( $this->assets_enqueued ) {
 			$this->log_debug( 'Assets already enqueued for this request.' );
 		}
+	}
+
+	/**
+	 * The gate.js data of a page without the whole-page overlay.
+	 *
+	 * @since 1.7.0
+	 * @return array Keys: cookieName, bodyClassPending, gateHtml (empty), isOverlayActive (false),
+	 *               renewUrl (empty when renewal is off) and renewalMarker.
+	 */
+	private function get_section_script_data() {
+		return array(
+			'cookieName'       => self::VERIFIED_COOKIE_NAME,
+			'bodyClassPending' => 'agewallet-gated-pending',
+			'gateHtml'         => '',
+			'isOverlayActive'  => false,
+			'renewUrl'         => ( class_exists( 'AgeWallet_Renewal' ) && AgeWallet_Renewal::is_enabled() ) ? AgeWallet_Renewal::rest_url() : '',
+			'renewalMarker'    => class_exists( 'AgeWallet_Renewal' ) ? AgeWallet_Renewal::MARKER_COOKIE : '',
+		);
 	}
 
 	/**
@@ -701,8 +727,12 @@ class AgeWallet_Gating_Manager {
 			return wp_kses_post( do_shortcode( $content ) );
 		}
 
-		// Ensure assets are loaded if maybe_enqueue_gate_assets didn't run or detect it early enough.
-		if ( ! $this->assets_enqueued ) {
+		// Block themes render the content before wp_enqueue_scripts: maybe_enqueue_gate_assets() then
+		// enqueues the assets and decides on the whole-page overlay. The branch below covers a section
+		// that maybe_enqueue_gate_assets() ran without finding.
+		if ( ! $this->assets_decided ) {
+			$this->section_rendered = true;
+		} elseif ( ! $this->assets_enqueued ) {
 			$this->log_debug( '[Gating Manager] Enqueuing assets from protected_content_shortcode_handler (fallback needed).' );
 
 			// --- Manually register scripts/styles first, in case register_assets() hasn't run ---
@@ -749,12 +779,7 @@ class AgeWallet_Gating_Manager {
 
 			// Check if data has been added (by this function or another).
 			if ( ! wp_script_is( self::SCRIPT_HANDLE, 'data' ) ) {
-				$script_data = array(
-					'cookieName'       => self::VERIFIED_COOKIE_NAME,
-					'bodyClassPending' => 'agewallet-gated-pending',
-					'gateHtml'         => '',
-					'isOverlayActive'  => false,
-				);
+				$script_data = $this->get_section_script_data();
 
 				// --- Use wp_add_inline_script instead of wp_localize_script ---
 				// This correctly adds the data object before the script tag, even when called late.

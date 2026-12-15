@@ -200,6 +200,66 @@ class GatingTemplateTest extends TestCase {
 		$this->assertSame( 'yes', WP::$localized['agewallet-gate-script']['agewallet_gate_data']['extra'] );
 	}
 
+	// --- A protected section rendered before wp_enqueue_scripts, as block themes do ---
+
+	private function renderSection() {
+		return $this->gating()->protected_content_shortcode_handler( array(), 'Secret' );
+	}
+
+	public function test_a_gated_page_keeps_its_overlay_when_a_protected_section_renders_first() {
+		$this->gateEverything();
+		Filters\expectAdded( '__agewallet_is_gating_this_request' )->once();
+
+		$html = $this->renderSection();
+		$this->gating()->maybe_enqueue_gate_assets();
+
+		$this->assertStringContainsString( 'agewallet-protected-wrapper', $html );
+		$this->assertSame( array( 'agewallet-gate-style' ), WP::$enqueued_styles );
+		$this->assertSame( array( 'agewallet-gate-script' ), WP::$enqueued_scripts );
+		$this->assertSame( array(), WP::$inline_scripts );
+		$data = WP::$localized['agewallet-gate-script']['agewallet_gate_data'];
+		$this->assertTrue( $data['isOverlayActive'] );
+		$this->assertSame( \AgeWallet_Renewal::rest_url(), $data['renewUrl'] );
+	}
+
+	public function test_a_page_set_to_require_keeps_its_overlay_when_a_protected_section_renders_first() {
+		WP::post( 1, array( 'post_content' => '[agewallet_protected]Secret[/agewallet_protected]' ) );
+		WP::$post_meta[1][ \AgeWallet_Gating_Manager::META_KEY_FORCE_RESTRICT ] = '1';
+		WP::$is['singular'] = true;
+
+		$this->renderSection();
+		$this->gating()->maybe_enqueue_gate_assets();
+
+		$this->assertTrue( WP::$localized['agewallet-gate-script']['agewallet_gate_data']['isOverlayActive'] );
+	}
+
+	public function test_an_ungated_page_gets_the_assets_without_the_overlay_when_a_protected_section_renders_first() {
+		Filters\expectAdded( '__agewallet_is_gating_this_request' )->never();
+
+		$this->renderSection();
+		$this->gating()->maybe_enqueue_gate_assets();
+
+		$this->assertSame( array( 'agewallet-gate-script' ), WP::$enqueued_scripts );
+		$data = WP::$localized['agewallet-gate-script']['agewallet_gate_data'];
+		$this->assertFalse( $data['isOverlayActive'] );
+		$this->assertSame( '', $data['gateHtml'] );
+		$this->assertSame( \AgeWallet_Renewal::rest_url(), $data['renewUrl'] );
+	}
+
+	public function test_a_protected_section_found_only_while_the_page_renders_gets_the_assets_and_the_renewal_data() {
+		$this->gating()->maybe_enqueue_gate_assets();
+		$this->assertSame( array(), WP::$enqueued_scripts );
+
+		$this->renderSection();
+
+		$this->assertSame( array( 'agewallet-gate-style' ), WP::$enqueued_styles );
+		$this->assertSame( array( 'agewallet-gate-script' ), WP::$enqueued_scripts );
+		$data = json_decode( rtrim( substr( WP::$inline_scripts['agewallet-gate-script'][0], strlen( 'var agewallet_gate_data = ' ) ), ';' ), true );
+		$this->assertFalse( $data['isOverlayActive'] );
+		$this->assertSame( \AgeWallet_Renewal::rest_url(), $data['renewUrl'] );
+		$this->assertSame( \AgeWallet_Renewal::MARKER_COOKIE, $data['renewalMarker'] );
+	}
+
 	public function test_the_pending_body_class_is_added_only_while_gating() {
 		$this->assertSame( array( 'home' ), $this->gating()->add_body_classes( array( 'home' ) ) );
 
