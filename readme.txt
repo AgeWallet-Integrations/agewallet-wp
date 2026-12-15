@@ -2,7 +2,7 @@
 Contributors: agewallet, cookedbiscuits
 Tags: age verification, age estimation, age gate, woocommerce, content gating
 Requires at least: 6.0
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
 Stable tag: 1.7.0
 License: GPLv2 or later
