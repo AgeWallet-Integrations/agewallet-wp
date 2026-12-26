@@ -13,7 +13,7 @@ Before the plugin can work, you must connect it to your AgeWallet account. If yo
 7. Copy these keys and paste them into the "Client ID" and "Client Secret" fields in the plugin settings.
 8. Click "Save Changes", then click "Next: Content Guarding".
 
-How long a visitor stays verified: as long as the rules for their location allow, and only while their browser stays open. With the "Background Renewal" setting on the same page (on by default), when a verification runs out while the browser is still open, AgeWallet checks the rules for the visitor's current location and renews access in the background if those rules allow it; otherwise the visitor verifies as usual. A visitor in a location your business's rules make unavailable sees "This site isn't available in your location."
+How long a visitor stays verified: as long as the rules for their location allow, and only while their browser stays open. With the "Allow Background Renewal" setting on the same page (on by default), when a verification runs out while the browser is still open, AgeWallet checks the rules for the visitor's current location and renews access in the background if those rules allow it; otherwise the visitor verifies as usual. A visitor in a location your business's rules make unavailable sees "This site isn't available in your location."
 
 = 2. Setting up Protection Rules (Step 2) =
 
